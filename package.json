@@ -1,0 +1,11 @@
+{
+  "name": "opencode-cherryai-auth",
+  "version": "0.0.1",
+  "description": "PoC Magpie/OpenCode provider plugin for CherryAI (CN) subscription login",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": { ".": "./index.mjs" },
+  "files": ["index.mjs", "README.md"],
+  "keywords": ["opencode", "opencode-plugin", "cherryai", "magpie"],
+  "license": "MIT"
+}

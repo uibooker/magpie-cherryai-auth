@@ -1,0 +1,13 @@
+# backups / local editor leftovers
+*.bak
+*.bak-*
+*.orig
+*.tmp
+
+# secrets and local state (never commit)
+client-secret
+pending.json
+plugin-auth.json
+
+node_modules/
+.DS_Store
