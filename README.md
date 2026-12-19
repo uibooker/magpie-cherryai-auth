@@ -3,10 +3,10 @@
 让 [Magpie](https://usemagpie.ai) 直接使用 **Cherry Studio（CN）订阅账号** 的模型：登录、请求签名都在插件里完成，不需要开着 Cherry Studio 桌面端。
 
 - provider id：`cherryai`（界面名 `CherryAI (CN)`）
-- API：`https://cloud.cherryai.com.cn/v1`；按模型目录的 `endpoint_type` 自动选协议：`openai-chat-completions` → `@ai-sdk/openai-compatible`（`/v1/chat/completions`），`anthropic-messages` → `@ai-sdk/anthropic`（`/v1/messages`），也兼容下划线旧写法
-- 模型：随账号权益从云端目录自动拉取（当前 Cherry Plus：`deepseek-v4.1-flash-1214`、`glm-5.3-flash`、`qwen3.8-flash`，外加免费模型 `deepseek-v4.1-flash(free)`）；推理/工具/图像能力按目录的 `capabilities` 动态设置，推理档位（none/low/high/max）取自已知模型表
+- API：`https://cloud.cherryai.com.cn/v1`（OpenAI 兼容 chat completions）
+- 模型：随账号权益从云端目录自动拉取（当前 Cherry Plus：`deepseek-v4.1-flash-1214`、`glm-5.3-flash`、`qwen3.8-flash`，外加免费模型 `deepseek-v4.1-flash(free)`）
 - 额度：通过 Magpie 的 `auth.usage` 钩子上报，`magpie quota`、网关 `GET /v1/magpie/quotas` 和 Web/面板用量页都能看到月度共享额度（百分比、CNY 金额、重置时间）
-- 登录态自动续期：access token 10 分钟，refresh token 过期前 2 分钟轮换；刷新遇网络错误 / 5xx / `409 REQUEST_REPLAYED` 会重签（新时间戳、新请求 ID）指数退避重试最多 4 次；推理遇 401 强制刷新后重试一次
+- 登录态自动续期：access token 10 分钟，refresh token 过期前 2 分钟轮换；遇 401 自动刷新重试
 
 > 逆向实现的非官方插件，与 Cherry Studio 官方无关。详见文末「风险与免责」。
 
@@ -14,36 +14,31 @@
 
 - Magpie（原生版或 Docker 版，`magpie plugin` 命令可用）
 - 一个 Cherry Studio CN 账号（`accounts.cherryai.com.cn`）；有 Cherry Plus 订阅时额度显示才有意义
-- 支持 macOS / Linux / Windows（machineCode：macOS 用 `system_profiler` 的 `platform_UUID`、Windows 用 `MachineGuid`、Linux 用 `/sys/class/dmi/id/product_uuid` 或 `/etc/machine-id`，见 `index.mjs`）
-- client secret：本机装了 Cherry Studio 时会**自动从其 `app.asar` 只读解析**（不落盘）；没有客户端时也可用文件 / 环境变量提供（见「安装 第 1 步」）
+- 本机装有 Cherry Studio 2.2.8 桌面端（只用来提取一次 `client secret`，之后不需要运行它）
 
 ## 安装
 
-### 1. client secret（通常不用手动做）
+### 1. 从本机 Cherry Studio 提取 client secret
 
-插件的预登录请求要用 Cherry Studio 桌面端内嵌的 client secret（HMAC 签名用）。**它不随本仓库分发**。查找顺序：
-
-1. 环境变量 `CHERRYAI_CLIENT_SECRET`（或 `CHERRY_STUDIO_CLIENT_SECRET`）
-2. 环境变量 `CHERRYAI_CLIENT_SECRET_FILE` 指向的文件
-3. `$XDG_CONFIG_HOME`（默认 `~/.config`）下 `magpie-cherryai-auth/client-secret`
-4. `CHERRY_STUDIO_APP_ASAR` 指向的 app.asar
-5. **自动读取本机已安装的 Cherry Studio**：macOS `/Applications/Cherry Studio.app/.../app.asar`、Linux `/opt|/usr/lib/.../resources/app.asar`、Windows `%LOCALAPPDATA%/Programs`、`Program Files` 等常见路径——只读解析主进程入口，secret 只在内存里用，不落盘
-
-也就是说：**本机装了 Cherry Studio 就什么都不用提取**（甚至不用启动它）。只有没装客户端又要登录时，才需要在任意一台装了 Cherry Studio 2.2.x 的机器上手动取一次值（下面脚本，macOS / Linux 路径按实际改）：
+插件的预登录请求要用 Cherry Studio 桌面端内嵌的 client secret（HMAC 签名用）。**它不随本仓库分发**，需要自己从本地安装包取一次：
 
 ```bash
 mkdir -p ~/.config/magpie-cherryai-auth && chmod 700 ~/.config/magpie-cherryai-auth
 python3 - <<'PY' > ~/.config/magpie-cherryai-auth/client-secret
 import pathlib, re
 data = pathlib.Path("/opt/Cherry Studio/resources/app.asar").read_bytes()
-m = re.search(rb'SignatureClient\("cherry-studio",\s*"([0-9a-f]{64})"', data)
+m = re.search(rb'SignatureClient\("cherry-studio",\s*"([0-9a-f]{64})"\)', data)
 assert m, "client secret not found (Cherry Studio 版本不同?)"
 print(m.group(1).decode())
 PY
 chmod 600 ~/.config/magpie-cherryai-auth/client-secret
 ```
 
-（Linux 桌面端默认路径 `/opt/Cherry Studio`；macOS 是 `/Applications/Cherry Studio.app/Contents/Resources/app.asar`。）
+（Linux 桌面端默认路径 `/opt/Cherry Studio`；macOS / Windows 换成对应的 `resources/app.asar`。）
+
+也可以改用环境变量：`CHERRYAI_CLIENT_SECRET=<值>`，或 `CHERRYAI_CLIENT_SECRET_FILE=<文件路径>`。
+
+> 查找顺序：`CHERRYAI_CLIENT_SECRET` → `CHERRYAI_CLIENT_SECRET_FILE` → `$XDG_CONFIG_HOME/magpie-cherryai-auth/client-secret` → `~/.config/magpie-cherryai-auth/client-secret`。
 
 ### 2. 加插件
 
@@ -70,11 +65,11 @@ magpie plugin list --json
 magpie plugin login cherryai
 ```
 
-- 在已登录 Cherry CN 账号的浏览器里打开命令打印的 `accounts.cherryai.com.cn` 授权链接（或直接运行 `magpie plugin login cherryai --no-open` 手动打开）。
-- 授权后浏览器会跳回本机的 `http://127.0.0.1:<随机端口>/cloud-auth/callback?...`，**由插件自己监听并接收**，页面显示「授权完成」后 Magpie 自动完成登录，不需要复制任何链接。
-- 也可在 Magpie 桌面/Web 界面：Providers → CherryAI (CN) → 登录 → 选「CherryAI CN account (browser)」，效果相同（magpie 打开授权链接、浏览器授权、自动回调）。
+1. 在已登录 Cherry CN 账号的浏览器里打开命令打印的 `accounts.cherryai.com.cn` 授权链接。
+2. 授权后浏览器会跳到 `http://127.0.0.1:29873/cloud-auth/callback?...`（服务器上打不开属正常）。
+3. 把地址栏里的**完整 URL**（或仅 `handoff_code`）粘贴回来。
 
-> 只有当浏览器不能访问这台机器的回环地址时（比如在另一台电脑上打开远程 Magpie 的 Web UI），才选第二种登录方式「CherryAI CN account (paste redirect URL)」：把跳转后的地址栏完整 URL（或 `handoff_code`）粘贴回来。
+也可以在 Magpie Web 界面：Providers → CherryAI (CN) → 登录。
 
 登录态保存在 `~/.config/magpie/plugin-auth.json` 的 `cherryai` 键（权限 600，含 Ed25519 设备私钥与 refresh token，**不要外传**）。
 
@@ -116,8 +111,7 @@ cherryai · Cherry Plus · until Jan 18 · demo-user (…)  subscription  Plus �
 |---|---|
 | 插件目录 | 本仓库（`magpie plugin add <路径>`） |
 | 登录态 | `~/.config/magpie/plugin-auth.json` → `cherryai` |
-| client secret | 优先自动从本机 Cherry Studio `app.asar` 读取（不落盘）；或 `~/.config/magpie-cherryai-auth/client-secret`（600）/ 环境变量 |
-| 账号显示名 | 默认用云端脱敏手机号；`plugins.json` 该插件的 `options.accountLabel` 或环境变量 `CHERRYAI_ACCOUNT_NAME` 可改成本地别名（登录时写入） |
+| client secret | `~/.config/magpie-cherryai-auth/client-secret`（600）或环境变量 |
 | 待完成的登录授权 | `~/.local/share/magpie-cherryai-auth/pending.json`（登录完成即删） |
 | 额度缓存 | `~/.config/magpie/quotas.json` |
 
@@ -125,7 +119,7 @@ cherryai · Cherry Plus · until Jan 18 · demo-user (…)  subscription  Plus �
 
 | 现象 | 处理 |
 |---|---|
-| `client secret missing` | 本机找不到 Cherry Studio 且没有 secret 文件/环境变量；设 `CHERRYAI_CLIENT_SECRET`、`CHERRY_STUDIO_APP_ASAR` 或按「安装 第 1 步」放文件 |
+| `client secret missing` | 没放 client secret 或放错位置，按「安装 第 1 步」重新提取 |
 | `CherryAI is not signed in` / 要求重新登录 | 登录态过期，重跑 `magpie plugin login cherryai` |
 | `login state mismatch` / `authorization mismatch` | 贴的回调 URL 来自上一次登录；重新执行 login 用新链接 |
 | 模型列表为空或只有兜底 4 个 | `/api/v1/account` 或 `/v1/models` 拉取失败（网络 / 登录态），检查后等下次刷新 |
@@ -139,7 +133,7 @@ cherryai · Cherry Plus · until Jan 18 · demo-user (…)  subscription  Plus �
 - 请求签名头：`Cherry-Device-ID`、`Cherry-Machine-Code`、`Cherry-Request-ID`、`Cherry-Timestamp`、`Cherry-Body-SHA256`、`Cherry-Signature-Version: 2`、`Cherry-Signature`（Ed25519 签 `cherry-device-signature-v2\nMETHOD\npath?query\ntimestamp\nrequest-id\nbody-sha256\nidempotency-key\nmachine-code`）；聊天请求另带 `Idempotency-Key`。
 - 刷新：`POST /api/v1/product-sessions/refresh`（`{session_id, refresh_token}`，设备签名、不带 Bearer），token 每次轮换。
 - `machine_code` = `base64url(HMAC-SHA256("cherry-studio:cloud-machine-code:v1", platform + "\0" + DMI product UUID（去横线）))`。
-- 模型目录：`GET /v1/models?limit=1000&catalog=full`，收 `endpoint_type` 为 `openai-chat-completions` 或 `anthropic-messages`（兼容下划线）且账号有权益的模型；AMD 需激活（`activation_required=true`）的跳过；`capabilities` 决定 reasoning/function-call/image-recognition。
+- 模型目录：`GET /v1/models?limit=1000&catalog=full`，只暴露 `endpoint_type=openai-chat-completions` 且账号有权益的模型；AMD 需激活（`activation_required=true`）的跳过。
 
 ## 回滚 / 卸载
 
@@ -153,5 +147,5 @@ magpie plugin rm /opt/workSpace/magpie-cherryai-auth
 
 - 协议是逆向还原的私有接口，Cherry Studio 版本升级可能改坏（本仓库针对 2.2.8）。
 - 用这种方式代替官方客户端，可能违反 Cherry Studio 的用户协议，存在账号被限制的风险；请自行评估。
-- 已接 OpenAI 风格 chat completions 与 Anthropic Messages 端点；Images / 视频等其它端点未接。
+- 只实现了 OpenAI 风格 chat completions；Images / Anthropic 端点未接。
 - 额度 / 用量以 Cherry 云端返回为准，插件只做展示。
